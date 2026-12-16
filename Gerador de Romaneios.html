@@ -58,6 +58,7 @@ input[type=file]{display:none}
 .romaneios{display:flex;flex-direction:column;gap:22px}.romaneio-shell{background:#c9cdc7;border-radius:6px;padding:18px}.romaneio-label{max-width:210mm;margin:0 auto 10px;display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:13px}.romaneio-label b{font:600 16px var(--display);display:block}.romaneio-label span{color:#454c51}
 .rom-acoes{display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end}
 .add-ped{max-width:210mm;margin:0 auto 10px;display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;padding:12px;border:1px solid var(--line);border-radius:4px;background:#fff}
+.do-zero{margin:10px 0}.do-zero>summary{cursor:pointer;font-weight:600;margin-bottom:8px}.do-zero .add-ped{max-width:none}.zero-info{flex-basis:100%;font-size:13px;color:var(--muted,#555)}.zero-info:empty{display:none}
 .add-ped[hidden]{display:none}.add-ped .field input{min-width:0}.add-ped .field{flex:1 1 140px}.add-ped .field.vols{flex:3 1 260px}
 .add-err{flex-basis:100%;color:var(--err);font-size:13px}.add-err:empty{display:none}
 .manuais{max-width:210mm;margin:-4px auto 10px;font-size:13px;color:#454c51}.manuais .linkbtn{font-size:13px}.paper{width:min(210mm,100%);min-height:297mm;margin:auto;background:#fff;box-shadow:0 2px 0 rgba(42,47,51,.25);padding:8mm 7mm;font-family:Arial,Helvetica,sans-serif;color:#000;overflow:hidden;-webkit-print-color-adjust:exact;print-color-adjust:exact}
@@ -113,6 +114,16 @@ main{max-width:none;margin:0;padding:0}.generated{display:block!important}.roman
 <div class="drop-actions"><label class="btn primary" for="fileInput" id="pickFile" tabindex="0">Escolher arquivo</label><button class="btn" id="clearFile" type="button" disabled>Limpar</button></div>
 <input id="fileInput" type="file" multiple accept=".xlsx,.xlsm,.ods,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.oasis.opendocument.spreadsheet">
 </div>
+<details class="do-zero" id="doZero"><summary>Criar romaneio do zero</summary>
+<form id="zeroForm" class="add-ped" autocomplete="off">
+<div class="field"><label for="zeroPedido">Pedido</label><input id="zeroPedido" name="pedido" inputmode="numeric" placeholder="ex.: 746880" required></div>
+<div class="field"><label for="zeroPessoa">Pessoa (código ou PES da loja)</label><input id="zeroPessoa" name="pessoa" inputmode="numeric" placeholder="vem do pedido" required></div>
+<div class="field"><label for="zeroTipo">Tipo de pedido</label><input id="zeroTipo" name="tipo" list="zeroTipos" placeholder="ex.: REPOSICAO LOJAS"><datalist id="zeroTipos"><option value="DISTRIBUICAO LOJAS"><option value="REPOSICAO LOJAS"></datalist></div>
+<div class="field"><label for="zeroCarga">Carga (opcional)</label><input id="zeroCarga" name="carga" inputmode="numeric" placeholder="se tiver"></div>
+<div class="field vols"><label for="zeroVols">Nº das caixas: bipe ou digite (separe com espaço)</label><input id="zeroVols" name="vols" inputmode="numeric" required></div>
+<button class="btn accent" type="submit">Criar romaneio</button><div class="add-err"></div><div class="zero-info" id="zeroInfo"></div>
+<small class="hint">Para pôr mais pedidos, use "+ Adicionar pedido" no romaneio criado.</small>
+</form></details>
 <div id="fileMeta" class="file-meta">
 <div class="metric"><b id="metaCarga">—</b><span>Carga</span></div>
 <div class="metric"><b id="metaGroups">0</b><span>Lojas (romaneios)</span></div>
@@ -401,6 +412,38 @@ $('#printAll').onclick=printAll;$('#printAllTop').onclick=printAll;$('#goIndex')
 ['#cfgTitle','#cfgBrand','#cfgProgram','#cfgIssuer','#cfgCarrier','#cfgDriver','#cfgPlate','#cfgCopies','#cfgReceipt'].forEach(s=>$(s).addEventListener('change',()=>{if(state.generated)renderGenerated();}));
 // busca no ALCIS: so existe quando a pagina foi aberta pelo .exe, que faz a consulta ao PWA
 const busca=window.__BUSCA;
+// romaneio do zero (16/12/2026): pedido, pessoa, caixas e carga opcional, montado como uma planilha de uma linha por caixa.
+// O pedido traz pessoa, carga, caixas e tipo do ALCIS pelo servidor (/pedido); o que a pessoa já digitou não é trocado
+const SEM_CARGA='SEM CARGA'; let zeroBuscado='', zeroNome={};
+async function criarDoZero(e){
+e.preventDefault(); const f=e.target, erro=m=>{ f.querySelector('.add-err').textContent=m; };
+let pes=f.pessoa.value.trim().replace(/\D/g,''), pedido=f.pedido.value.trim(), carga=f.carga.value.trim(), vols;
+if(!/^\d+$/.test(pedido)){ erro('Digite o número do pedido.'); f.pedido.focus(); return; }
+if(!pes){ erro('Digite o código da pessoa ou o PES da loja.'); f.pessoa.focus(); return; }
+if(carga&&!/^\d+$/.test(carga)){ erro('A carga é só número (ou deixe vazia).'); f.carga.focus(); return; }
+try{ vols=parseVolumes(f.vols.value); }catch(x){ erro(x.message); f.vols.focus(); return; }
+if(!vols.length){ erro('Digite o número de pelo menos uma caixa.'); f.vols.focus(); return; }
+const cod=pes.length<=3?'100000'+pes.padStart(3,'0'):pes; // PES de 3 dígitos vira a pessoa; 4+ já é a pessoa
+const cliente=zeroNome[cod]||'LOJA '+cod, quando=nowPt();
+const linhas=[REQUIRED_COMPLETE,...vols.map(v=>[carga||SEM_CARGA,'',cod,cliente,pedido,f.tipo.value.trim(),v,quando,''])];
+erro(''); await handleFiles([new File(['\uFEFF'+linhas.map(l=>l.map(csvEscape).join(';')).join('\r\n')],'Romaneio do zero.csv',{type:'text/csv'})]);
+}
+async function zeroDoPedido(){
+const f=$('#zeroForm'), p=f.pedido.value.trim(), info=$('#zeroInfo');
+if(!busca||!/^\d+$/.test(p)||p===zeroBuscado)return; zeroBuscado=p; info.textContent='Buscando o pedido no ALCIS...';
+try{ const r=await fetch(`${busca.url}/pedido?p=${encodeURIComponent(p)}&t=${busca.t}`).catch(()=>null);
+  if(!r)throw new Error(semExe); if(!r.ok)throw new Error(r.status===404&&!(r.headers.get('Content-Type')||'').includes('text/plain')?'Esta versão do Gerador não busca o pedido.':await r.text());
+  const d=await r.json(); if(f.pedido.value.trim()!==p)return;
+  const avisos=[], cx=d.caixas||[]; if(d.cliente)zeroNome[d.pessoa]=d.cliente;
+  if(!f.pessoa.value.trim())f.pessoa.value=d.pessoa; else if(f.pessoa.value.trim()!==d.pessoa&&f.pessoa.value.trim().padStart(3,'0')!==d.pessoa.slice(-3))avisos.push(`o ALCIS diz pessoa ${d.pessoa}`);
+  if(!f.carga.value.trim())f.carga.value=d.carga; else if(d.carga&&f.carga.value.trim()!==d.carga)avisos.push(`o ALCIS diz carga ${d.carga}`);
+  if(cx.length&&!f.vols.value.trim())f.vols.value=cx.join(' '); if(d.tipo&&!f.tipo.value.trim())f.tipo.value=d.tipo;
+  info.textContent=`Pedido ${p}: pessoa ${d.pessoa}${d.cliente?' ('+d.cliente+')':''}, ${d.carga?'carga '+d.carga:'sem carga (atendido à parte)'}, `
+    +(cx.length?`${cx.length} caixa(s) do ALCIS.`:'caixas não vieram do ALCIS: bipe as caixas.')+(avisos.length?' Atenção: '+avisos.join('; ')+'.':'');
+}catch(e){ zeroBuscado=''; info.textContent=(e.message||String(e))+' Preencha a pessoa e as caixas à mão.'; } }
+$('#zeroForm').addEventListener('submit',criarDoZero);
+$('#zeroPedido').addEventListener('change',zeroDoPedido);
+$('#zeroPedido').addEventListener('keydown',e=>{ if(e.key==='Enter'){ e.preventDefault(); zeroDoPedido().then(()=>$('#zeroVols').focus()); } });
 // url vazia = pagina aberta pelo link do servidor da rede (servidor.py)
 const semExe=busca&&busca.url===''?'O servidor do Gerador está fora do ar. Avise o responsável.':'O Gerador foi fechado. Abra de novo pelo ícone para buscar no ALCIS.';
 async function buscarCargas(){
